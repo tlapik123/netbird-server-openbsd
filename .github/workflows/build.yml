@@ -34,13 +34,22 @@ jobs:
       - uses: vmactions/openbsd-vm@v1
         with:
           release: "8.0"
-          prepare: pkg_add go
+          # The VM's own disk is too small for Go's module and build caches,
+          # so the workspace is mounted from the runner and everything goes there.
+          sync: nfs
+          copyback: false
+          prepare: |
+            df -h
+            pkg_add go
+            df -h
           run: |
             set -eu
             . ./versions.sh
             uname -a
             go version
-            mkdir -p /tmp/nb && cd /tmp/nb
+            W=$PWD/nb
+            mkdir -p "$W/tmp" && cd "$W"
+            export GOPATH=$W/go GOCACHE=$W/gocache GOTMPDIR=$W/tmp TMPDIR=$W/tmp GOFLAGS=-modcacherw
             ftp -o src.tar.gz "https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz"
             [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ]
             tar xzf src.tar.gz
@@ -48,7 +57,7 @@ jobs:
             export GOTOOLCHAIN=local
             CGO_ENABLED=1 go build -trimpath \
               -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
-              -o /tmp/nb/netbird-server ./combined
-            sha256 /tmp/nb/netbird-server
-            ldd /tmp/nb/netbird-server
-            /tmp/nb/netbird-server --help
+              -o "$W/netbird-server" ./combined
+            sha256 "$W/netbird-server"
+            ldd "$W/netbird-server"
+            "$W/netbird-server" --help
