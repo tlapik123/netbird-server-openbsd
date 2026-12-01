@@ -1,0 +1,54 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cross:
+    name: cross-build on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      - uses: actions/cache@v6
+        with:
+          path: sets
+          key: sets-${{ hashFiles('versions.sh') }}
+      - run: go version && clang --version && ld.lld --version
+      - run: ./build.sh
+      - run: file out/netbird-server-openbsd-amd64
+
+  native:
+    name: native build on OpenBSD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: vmactions/openbsd-vm@v1
+        with:
+          release: "8.0"
+          prepare: pkg_add go
+          run: |
+            set -eu
+            . ./versions.sh
+            uname -a
+            go version
+            mkdir -p /tmp/nb && cd /tmp/nb
+            ftp -o src.tar.gz "https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz"
+            [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ]
+            tar xzf src.tar.gz
+            cd "netbird-$TAG"
+            export GOTOOLCHAIN=local
+            CGO_ENABLED=1 go build -trimpath \
+              -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
+              -o /tmp/nb/netbird-server ./combined
+            sha256 /tmp/nb/netbird-server
+            ldd /tmp/nb/netbird-server
+            /tmp/nb/netbird-server --help

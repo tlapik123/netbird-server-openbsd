@@ -1,0 +1,5 @@
+/src/
+/sets/
+/sysroot-*/
+/.go/
+/out/
