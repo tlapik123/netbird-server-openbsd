@@ -34,20 +34,15 @@ jobs:
       - uses: vmactions/openbsd-vm@v1
         with:
           release: "8.0"
-          # The VM's own disk is too small for Go's module and build caches,
-          # so the workspace is mounted from the runner and everything goes there.
-          sync: nfs
           copyback: false
-          prepare: |
-            df -h
-            pkg_add go
-            df -h
+          prepare: pkg_add go
           run: |
             set -eu
-            . ./versions.sh
             uname -a
             go version
-            W=$PWD/nb
+            . "$PWD/versions.sh"
+            # Go's caches default to /root, on a root partition under 1 GB. /home has room.
+            W=/home/nb
             mkdir -p "$W/tmp" && cd "$W"
             export GOPATH=$W/go GOCACHE=$W/gocache GOTMPDIR=$W/tmp TMPDIR=$W/tmp GOFLAGS=-modcacherw
             ftp -o src.tar.gz "https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz"
