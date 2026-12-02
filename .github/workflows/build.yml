@@ -13,18 +13,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      # The same commit again at another path, for the reproducibility check below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          go-version: stable
-          cache: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+          path: second/checkout
+      # Go, clang and lld come from devenv.lock, not from the runner.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: devenv
+      - run: nix profile add nixpkgs#devenv
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: sets
           key: sets-${{ hashFiles('versions.sh') }}
-      - run: go version && clang --version && ld.lld --version
-      - run: ./build.sh
+      - run: devenv version && devenv shell -- sh -c 'go version && clang --version && ld.lld --version'
+      - run: devenv shell build
       - run: file out/netbird-server-openbsd-amd64
+      # A full second build with its own Go cache; only the downloads are shared
+      # (build.sh checks their checksums again).
+      - name: build again at another path
+        run: |
+          mkdir second/checkout/sets && cp sets/* second/checkout/sets/
+          cd second/checkout && devenv shell build
+      - name: both builds must give the same bytes
+        run: |
+          a=$(sha256sum < out/netbird-server-openbsd-amd64)
+          b=$(sha256sum < second/checkout/out/netbird-server-openbsd-amd64)
+          echo "$a"; echo "$b"
+          [ "$a" = "$b" ]
       # Kept with the run, not a release: the cross-built binary and its checksum.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

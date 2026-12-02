@@ -18,10 +18,17 @@ archive pinned in `versions.sh`, which is AGPLv3.
 
 ## Build
 
-On Linux, cross-compiling (needs `go` 1.26 or newer, `clang`, `ld.lld`,
-`curl`, `tar`, `sha256sum`, `readelf`):
+On Linux, cross-compiling, with [devenv](https://devenv.sh) providing the
+tools (Go, clang, lld and the rest, at the versions pinned in `devenv.lock`):
+
+    devenv shell build        # -> out/netbird-server-openbsd-amd64
+
+Without Nix, with your own tools (needs `go` 1.26 or newer, `clang`,
+`ld.lld`, `curl`, `tar`, `sha256sum`, `readelf`):
 
     ./build.sh        # -> out/netbird-server-openbsd-amd64
+
+`devenv shell build` only runs `build.sh` with the pinned tools on `PATH`.
 
 On OpenBSD, natively, from a checkout of this repository:
 
@@ -42,9 +49,20 @@ Go's caches need a few GB; point `GOPATH`, `GOCACHE` and `GOTMPDIR` at a
 partition with room. A 1 GB machine is likely too small for the native build
 (not tried), which is what the cross-build is for.
 
-CI runs both on every push. Its actions are pinned to commits; the Go and
-clang versions are whatever the runner has, so two builds of the same inputs
-need not give the same bytes.
+CI runs both on every push. Its actions are pinned to commits.
+
+What is pinned for the cross-build: the source archive and the OpenBSD sets
+by checksum in `versions.sh`, Go modules by upstream's `go.sum`, and the
+tools by `devenv.lock`, which fixes the nixpkgs revision they come from
+(now Go 1.27.4, clang and lld 21.1.8). `devenv update` moves that revision.
+Not pinned: the `devenv` program itself in CI, the tools when you run
+`./build.sh` without Nix, and the Go that `pkg_add go` installs for the
+native build.
+
+The cross-build through devenv gives the same bytes at two paths: each CI run
+builds the same commit twice, in two checkouts at different paths on one
+runner, and fails unless both binaries have the same SHA-256. That is all the
+check shows; builds on different machines are not compared by CI.
 
 ## What the cross-build does
 
@@ -55,6 +73,9 @@ not obvious:
 
 - **A compiler wrapper** (`obsd-cc`). Go passes the linker flag `-nopie`,
   which only OpenBSD's own lld knows. The wrapper turns it into `--no-pie`.
+  It also maps the sysroot's path out of the debug info of the C parts
+  (`-trimpath` covers only Go), so the binary does not depend on where the
+  checkout is.
 - **Unversioned library links.** OpenBSD ships `libc.so.104.0` but no
   `libc.so`. Without the link, upstream lld quietly picks `libc.a` and the
   result is not a normal OpenBSD binary. `build.sh` fails unless
