@@ -26,8 +26,9 @@ fetch "https://cdn.openbsd.org/pub/OpenBSD/$OBSD/amd64/comp$V.tgz" "$B/sets/comp
 
 # Source and sysroot are unpacked fresh every run, so what is compiled is
 # always what was just verified. It takes seconds; Go's cache keeps the build fast.
+# One run at a time per checkout.
 S="$B/sysroot-$OBSD"
-rm -rf "$B/src" "$S"
+rm -rf "$B/src/netbird-$TAG" "$S"
 mkdir -p "$B/src" "$S"
 tar xzf "$B/sets/netbird-$TAG.tar.gz" -C "$B/src"
 # Sysroot: OpenBSD headers and libraries only.

@@ -24,13 +24,17 @@ On Linux, cross-compiling (needs `go` 1.26 or newer, `clang`, `ld.lld`,
 On OpenBSD, natively, from a checkout of this repository:
 
     pkg_add go
-    . ./versions.sh
-    ftp -o src.tar.gz https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz
-    [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ] || echo BAD CHECKSUM
-    tar xzf src.tar.gz && cd netbird-$TAG
-    CGO_ENABLED=1 go build -trimpath \
-      -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
-      -o netbird-server ./combined
+    (set -eu
+     . ./versions.sh
+     ftp -o src.tar.gz https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz
+     [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ]
+     tar xzf src.tar.gz
+     cd netbird-$TAG
+     CGO_ENABLED=1 go build -trimpath \
+       -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
+       -o ../netbird-server ./combined)
+
+The subshell stops at the first failure, a wrong checksum included.
 
 Go's caches need a few GB; point `GOPATH`, `GOCACHE` and `GOTMPDIR` at a
 partition with room. A 1 GB machine is likely too small for the native build
