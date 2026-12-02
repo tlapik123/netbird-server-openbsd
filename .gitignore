@@ -3,3 +3,5 @@
 /sysroot-*/
 /.go/
 /out/
+/.devenv*
+/.direnv

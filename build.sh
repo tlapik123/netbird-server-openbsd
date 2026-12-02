@@ -48,7 +48,9 @@ export PATH="$B:$PATH" CC=obsd-cc CGO_LDFLAGS=-fuse-ld=lld
 export NB_TARGET="x86_64-unknown-openbsd$OBSD" NB_SYSROOT="$S"
 cd "$B/src/netbird-$TAG"
 # cgo is required: without it the management store does not compile (go-sqlite3).
-CGO_ENABLED=1 GOOS=openbsd GOARCH=amd64 go build -trimpath \
+# -buildvcs=false: the source is unpacked inside this checkout, and Go would
+# otherwise stamp this repository's commit and dirty state into the binary.
+CGO_ENABLED=1 GOOS=openbsd GOARCH=amd64 go build -trimpath -buildvcs=false \
   -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG -extldflags=-fuse-ld=lld" \
   -o "$B/out/netbird-server-openbsd-amd64" ./combined
 

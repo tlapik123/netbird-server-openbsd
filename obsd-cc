@@ -1,9 +1,12 @@
 #!/bin/sh
 # Compiler wrapper used by build.sh. Go passes OpenBSD's "-nopie", which
 # upstream lld does not know. NB_TARGET and NB_SYSROOT come from build.sh.
+# The prefix map keeps the sysroot's path, and so the checkout's, out of the
+# debug info: headers are recorded as /usr/include/..., wherever the build ran.
 n=$#; i=0
 while [ $i -lt $n ]; do a=$1; shift; i=$((i+1))
   [ "$a" = "-Wl,-nopie" ] && a="-Wl,--no-pie"
   set -- "$@" "$a"
 done
-exec clang --target="$NB_TARGET" --sysroot="$NB_SYSROOT" "$@"
+exec clang --target="$NB_TARGET" --sysroot="$NB_SYSROOT" \
+  -ffile-prefix-map="$NB_SYSROOT"= "$@"
