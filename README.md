@@ -4,8 +4,10 @@ A build recipe for the [NetBird](https://github.com/netbirdio/netbird) combined
 server (management, signal, relay and STUN in one binary) on OpenBSD amd64.
 Upstream ships the server only as Linux container images.
 
-Not affiliated with NetBird. No binaries are published here and there is no
-support.
+Not affiliated with NetBird. There are no releases and there is no support.
+Each CI run keeps its cross-built binary as a workflow artifact (GitHub
+deletes it after 90 days); it is built from the unpatched NetBird source
+archive pinned in `versions.sh`, which is AGPLv3.
 
 ## Status
 
