@@ -12,13 +12,13 @@ jobs:
     name: cross-build on Linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: stable
           cache: false
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: sets
           key: sets-${{ hashFiles('versions.sh') }}
@@ -30,10 +30,12 @@ jobs:
     name: native build on OpenBSD
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: vmactions/openbsd-vm@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: v
+        run: . ./versions.sh && echo "obsd=$OBSD" >> "$GITHUB_OUTPUT"
+      - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
         with:
-          release: "8.0"
+          release: ${{ steps.v.outputs.obsd }}
           copyback: false
           prepare: pkg_add go
           run: |
@@ -41,6 +43,7 @@ jobs:
             uname -a
             go version
             . "$PWD/versions.sh"
+            [ "$(uname -r)" = "$OBSD" ]
             # Go's caches default to /root, on a root partition under 1 GB. /home has room.
             W=/home/nb
             mkdir -p "$W/tmp" && cd "$W"

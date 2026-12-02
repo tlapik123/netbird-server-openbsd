@@ -16,19 +16,29 @@ support.
 
 ## Build
 
-On Linux, cross-compiling (needs `go`, `clang`, `ld.lld`, `curl`):
+On Linux, cross-compiling (needs `go` 1.26 or newer, `clang`, `ld.lld`,
+`curl`, `tar`, `sha256sum`, `readelf`):
 
     ./build.sh        # -> out/netbird-server-openbsd-amd64
 
-On OpenBSD, natively:
+On OpenBSD, natively, from a checkout of this repository:
 
     pkg_add go
-    ftp -o src.tar.gz https://github.com/netbirdio/netbird/archive/refs/tags/v0.84.0.tar.gz
-    tar xzf src.tar.gz && cd netbird-0.84.0
-    CGO_ENABLED=1 go build -trimpath -o netbird-server ./combined
+    . ./versions.sh
+    ftp -o src.tar.gz https://github.com/netbirdio/netbird/archive/refs/tags/v$TAG.tar.gz
+    [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ] || echo BAD CHECKSUM
+    tar xzf src.tar.gz && cd netbird-$TAG
+    CGO_ENABLED=1 go build -trimpath \
+      -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
+      -o netbird-server ./combined
 
-A 1 GB machine is likely too small for the native build (not tried), which
-is what the cross-build is for. CI runs both on every push.
+Go's caches need a few GB; point `GOPATH`, `GOCACHE` and `GOTMPDIR` at a
+partition with room. A 1 GB machine is likely too small for the native build
+(not tried), which is what the cross-build is for.
+
+CI runs both on every push. Its actions are pinned to commits; the Go and
+clang versions are whatever the runner has, so two builds of the same inputs
+need not give the same bytes.
 
 ## What the cross-build does
 
@@ -37,12 +47,12 @@ them against the checksums in `versions.sh`, unpacks headers and libraries as
 a sysroot, and runs `go build` with clang targeting OpenBSD. Two things are
 not obvious:
 
-- **A compiler wrapper.** Go passes the linker flag `-nopie`, which only
-  OpenBSD's own lld knows. The wrapper turns it into `--no-pie`.
+- **A compiler wrapper** (`obsd-cc`). Go passes the linker flag `-nopie`,
+  which only OpenBSD's own lld knows. The wrapper turns it into `--no-pie`.
 - **Unversioned library links.** OpenBSD ships `libc.so.104.0` but no
   `libc.so`. Without the link, upstream lld quietly picks `libc.a` and the
-  result is not a normal OpenBSD binary. Check with `readelf -d`: it must
-  list `libc.so.*` and `libpthread.so.*` as `NEEDED`.
+  result is not a normal OpenBSD binary. `build.sh` fails unless
+  `readelf -d` lists both `libc.so.*` and `libpthread.so.*` as `NEEDED`.
 
 ## Things to know
 
