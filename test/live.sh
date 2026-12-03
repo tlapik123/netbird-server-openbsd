@@ -80,8 +80,8 @@ check() {
   fi
 }
 
-# start <log name> [NAME=value]: with no second argument NB_ADMIN_ALLOW is unset.
-start() {
+# start_server <log name> [NAME=value]: with no second argument NB_ADMIN_ALLOW is unset.
+start_server() {
   log=$T/$1.log
   (
     cd "$T"
@@ -100,10 +100,10 @@ start() {
     sleep 1
   done
 }
-stop() { kill $PID; wait $PID 2>/dev/null || true; PID=; }
+stop_server() { kill $PID; wait $PID 2>/dev/null || true; PID=; }
 
 echo "== NB_ADMIN_ALLOW=192.0.2.1: this machine is a stranger"
-start strict NB_ADMIN_ALLOW=192.0.2.1
+start_server strict NB_ADMIN_ALLOW=192.0.2.1
 grep -q 'NB_ADMIN_ALLOW is set' "$log" || { echo "FAIL  no start-up line about NB_ADMIN_ALLOW"; fail=1; }
 check "management gRPC (GetServerKey)" "$(grpc /management.ManagementService/GetServerKey)" is 200
 check "management gRPC status" "$(grpcstatus /management.ManagementService/GetServerKey)" is 0
@@ -127,20 +127,20 @@ if nc -z 127.0.0.1 33073 2>/dev/null; then
 else
   echo "ok    the legacy gRPC port 33073 is closed"
 fi
-stop
+stop_server
 
 echo "== NB_ADMIN_ALLOW=127.0.0.1: this machine is listed"
-start listed NB_ADMIN_ALLOW=127.0.0.1
+start_server listed NB_ADMIN_ALLOW=127.0.0.1
 check "management gRPC (GetServerKey)" "$(grpc /management.ManagementService/GetServerKey)" is 200
 check "login provider" "$(code $U/oauth2/.well-known/openid-configuration)" is 200
 check "API" "$(code $U/api/instance)" is 200
 check "proxy service gRPC" "$(grpc /management.ProxyService/GetMappingUpdate)" is 200
 # 16: the service answered and wants its token; the call carries none.
 check "proxy service gRPC status" "$(grpcstatus /management.ProxyService/GetMappingUpdate)" is 16
-stop
+stop_server
 
 echo "== NB_ADMIN_ALLOW not set: as upstream"
-start unset
+start_server unset
 grep -q 'NB_ADMIN_ALLOW is not set' "$log" || { echo "FAIL  no start-up line about NB_ADMIN_ALLOW"; fail=1; }
 check "login provider" "$(code $U/oauth2/.well-known/openid-configuration)" is 200
 check "API" "$(code $U/api/instance)" is 200
@@ -149,7 +149,7 @@ if nc -z 127.0.0.1 33073 2>/dev/null; then
 else
   echo "FAIL  the legacy gRPC port 33073 is closed without the variable"; fail=1
 fi
-stop
+stop_server
 
 echo "== a broken NB_ADMIN_ALLOW must stop the server"
 for v in "" "home" "192.0.2.1,nonsense"; do
