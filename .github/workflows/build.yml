@@ -42,6 +42,9 @@ jobs:
           b=$(sha256sum < second/checkout/out/netbird-server-openbsd-amd64)
           echo "$a"; echo "$b"
           [ "$a" = "$b" ]
+          # The log and the artifact need a login to GitHub; this notice does not. It lets
+          # anyone who built the same commit compare their binary with this run's.
+          echo "::notice title=sha256 of netbird-server-openbsd-amd64::${a%% *}"
       # Kept with the run, not a release: the cross-built binary and its checksum.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
