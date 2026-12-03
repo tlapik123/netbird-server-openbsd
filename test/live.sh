@@ -108,7 +108,7 @@ grep -q 'NB_ADMIN_ALLOW is set' "$log" || { echo "FAIL  no start-up line about N
 check "management gRPC (GetServerKey)" "$(grpc /management.ManagementService/GetServerKey)" is 200
 check "management gRPC status" "$(grpcstatus /management.ManagementService/GetServerKey)" is 0
 check "signal gRPC" "$(grpc /signalexchange.SignalExchange/Send)" is 200
-check "signal gRPC status" "$(grpcstatus /signalexchange.SignalExchange/Send)" not 12
+check "signal gRPC status" "$(grpcstatus /signalexchange.SignalExchange/Send)" is 0
 check "OPTIONS *" "$(code --http1.1 -X OPTIONS --request-target '*' $U)" is 403
 # 426: the relay's WebSocket handler answered a request that is no WebSocket.
 check "relay" "$(code --http1.1 $U/relay)" is 426
@@ -135,7 +135,8 @@ check "management gRPC (GetServerKey)" "$(grpc /management.ManagementService/Get
 check "login provider" "$(code $U/oauth2/.well-known/openid-configuration)" is 200
 check "API" "$(code $U/api/instance)" is 200
 check "proxy service gRPC" "$(grpc /management.ProxyService/GetMappingUpdate)" is 200
-check "proxy service gRPC status" "$(grpcstatus /management.ProxyService/GetMappingUpdate)" not 12
+# 16: the service answered and wants its token; the call carries none.
+check "proxy service gRPC status" "$(grpcstatus /management.ProxyService/GetMappingUpdate)" is 16
 stop
 
 echo "== NB_ADMIN_ALLOW not set: as upstream"

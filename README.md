@@ -101,8 +101,8 @@ commas or white space. Then, on the main listener:
   an established HTTP/2 connection have no such limit. All of this applies
   only when the server ends TLS itself, not when it listens in plain HTTP
   behind something else.
-- **`OPTIONS *` is refused like any other request.** Go would otherwise answer
-  it by itself, before the check.
+- **`OPTIONS *` is refused like any other request**, with TLS and without. Go
+  would otherwise answer it by itself, before the check.
 
 How the variable is read:
 
