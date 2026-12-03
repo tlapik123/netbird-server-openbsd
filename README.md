@@ -15,8 +15,9 @@ as upstream's.
 
 - Builds from upstream source, NetBird 0.84.0, plus `patches/admin-allow.patch`,
   for OpenBSD 8.0.
-- The binary loads and prints `--help` on OpenBSD 8.0, and CI starts it there
-  on loopback to check what the patch promises (`test/live.sh`).
+- The binary loads and prints `--help` on OpenBSD 8.0, and CI starts it there,
+  inside the CI job's own VM, and asks it over loopback for what the patch
+  promises (`test/live.sh`).
 - **Nothing else is tested here.** Database, relay, STUN and the dashboard
   under real use are not covered by this repository's checks.
 
@@ -89,22 +90,31 @@ commas or white space. Then, on the main listener:
   (`/oauth2`), the HTTP API (`/api`), the WebSocket proxy (`/ws-proxy`), every
   other gRPC service (`management.ProxyService` among them) and any other path.
   The address is the TCP connection's; no header is consulted.
-- **The legacy gRPC listener on TCP 33073 is not started.** Upstream always
-  starts it, without TLS and with every gRPC service on it.
+- **The legacy gRPC listener on TCP 33073 is not started.** Upstream starts
+  it whenever the main port is another one, without TLS and with every gRPC
+  service on it.
 - **`/relay` ignores `X-Real-Ip` and `X-Real-Port`.** Upstream's combined
   server believes them from anyone.
-- **The main listener gets a 15 second limit** for the TLS handshake and the
-  request headers, and closes idle connections after 3 minutes. Upstream sets
-  neither. Both apply only when the server ends TLS itself, not when it
-  listens in plain HTTP behind something else.
+- **The main listener gets a 15 second limit** for the TLS handshake and for
+  the headers of an HTTP/1 request, and closes connections with nothing open
+  on them after 3 minutes. Upstream sets neither. The headers of a request on
+  an established HTTP/2 connection have no such limit. All of this applies
+  only when the server ends TLS itself, not when it listens in plain HTTP
+  behind something else.
+- **`OPTIONS *` is refused like any other request.** Go would otherwise answer
+  it by itself, before the check.
 
 How the variable is read:
 
 - **Not set:** none of the above; the server behaves as upstream's. It logs
   `NB_ADMIN_ALLOW is not set` at start.
 - **Set and valid:** it logs `NB_ADMIN_ALLOW is set` and the list at start.
-- **Set but empty, not parsable, or listing every address** (`0.0.0.0/0`):
-  the server refuses to start.
+- **Set but empty, not parsable, or with a prefix of length 0** (`0.0.0.0/0`,
+  `::/0`): the server refuses to start. Prefixes that only together cover
+  every address (`0.0.0.0/1` with `128.0.0.0/1`) are not noticed.
+
+Both start-up lines are warnings: with `logLevel` set to `error` or higher
+neither appears.
 
 Things that follow from it:
 
@@ -137,7 +147,12 @@ peers need would be refused to them without any error in the build.
 
 The tests: `go test ./util/adminallow/` (run by `build.sh` and by CI) covers
 the list and the sorting of requests; `test/live.sh` (run by CI on OpenBSD)
-starts the built server and checks the answers over TLS.
+starts the built server and checks the answers over TLS. It shows that
+requests are sorted as promised; it enrols no peer and holds no connection
+open, so it does not show that a real client works. It also starts the server
+once without the variable, listening on every address of the machine, so run
+it only where nothing else can reach that machine: a CI VM, or an empty
+network namespace.
 
 ## What the cross-build does
 

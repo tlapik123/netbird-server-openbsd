@@ -77,7 +77,7 @@ index c3df23c..5ad0335 100644
  	}
  
 diff --git a/management/internals/server/server.go b/management/internals/server/server.go
-index 1330aaa..54c0c7d 100644
+index 1330aaa..82ebda9 100644
 --- a/management/internals/server/server.go
 +++ b/management/internals/server/server.go
 @@ -26,6 +26,7 @@ import (
@@ -88,7 +88,7 @@ index 1330aaa..54c0c7d 100644
  	"github.com/netbirdio/netbird/util/wsproxy"
  	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
  	"github.com/netbirdio/netbird/version"
-@@ -525,7 +526,14 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
+@@ -525,7 +526,16 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
  		defer s.wg.Done()
  		var err error
  		if tlsEnabled {
@@ -99,6 +99,8 @@ index 1330aaa..54c0c7d 100644
 +				// finishes its TLS handshake or its request headers must not be held for ever.
 +				srv.ReadHeaderTimeout = 15 * time.Second
 +				srv.IdleTimeout = 3 * time.Minute
++				// Otherwise net/http answers "OPTIONS *" itself, before the handler and its check.
++				srv.DisableGeneralOptionsHandler = true
 +			}
 +			err = srv.Serve(listener)
  		} else {
@@ -106,10 +108,10 @@ index 1330aaa..54c0c7d 100644
  			// and still share a single port between gRPC and HTTP APIs
 diff --git a/util/adminallow/adminallow.go b/util/adminallow/adminallow.go
 new file mode 100644
-index 0000000..4828dc9
+index 0000000..355adf3
 --- /dev/null
 +++ b/util/adminallow/adminallow.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,171 @@
 +// Package adminallow restricts the combined server's admin surfaces to a list
 +// of source addresses.
 +//
@@ -132,6 +134,7 @@ index 0000000..4828dc9
 +	"net/netip"
 +	"os"
 +	"strings"
++	"unicode"
 +)
 +
 +// EnvVar names the environment variable holding the list: IP addresses or
@@ -175,10 +178,11 @@ index 0000000..4828dc9
 +}
 +
 +// Parse parses a list of IP addresses and CIDR prefixes separated by commas
-+// or white space. An empty list is an error.
++// or white space. An empty list is an error, and so is a prefix of length 0;
++// prefixes that only together cover every address are not detected.
 +func Parse(s string) (*List, error) {
 +	fields := strings.FieldsFunc(s, func(r rune) bool {
-+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
++		return r == ',' || unicode.IsSpace(r)
 +	})
 +	if len(fields) == 0 {
 +		return nil, fmt.Errorf("set but empty; unset it to restrict nothing")
@@ -281,10 +285,10 @@ index 0000000..4828dc9
 +}
 diff --git a/util/adminallow/adminallow_test.go b/util/adminallow/adminallow_test.go
 new file mode 100644
-index 0000000..cce8c24
+index 0000000..55c72e4
 --- /dev/null
 +++ b/util/adminallow/adminallow_test.go
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,183 @@
 +package adminallow
 +
 +import (
@@ -299,6 +303,7 @@ index 0000000..cce8c24
 +		"203.0.113.5,127.0.0.1":         "203.0.113.5/32, 127.0.0.1/32",
 +		" 203.0.113.5 \t127.0.0.1\n":    "203.0.113.5/32, 127.0.0.1/32",
 +		"203.0.113.5, 198.51.100.77/24": "203.0.113.5/32, 198.51.100.0/24",
++		"203.0.113.5\v127.0.0.1\f::1":   "203.0.113.5/32, 127.0.0.1/32, ::1/128",
 +		"2001:db8::1 2001:db8:1::/48":   "2001:db8::1/128, 2001:db8:1::/48",
 +		"::ffff:203.0.113.5":            "203.0.113.5/32",
 +		"0.0.0.0/1":                     "0.0.0.0/1",

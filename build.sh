@@ -42,8 +42,9 @@ for f in "$S"/usr/lib/libc.so.* "$S"/usr/lib/libpthread.so.* "$S"/usr/lib/libm.s
   ln -sf "$(basename "$f")" "${f%%.so.*}.so"
 done
 
-# The patches, in name order. -F0: a hunk applies exactly where it was written
-# for or the build stops; after a new TAG that is the wanted failure.
+# The patches, in name order. -F0: every context line of a hunk must match or
+# the build stops; after a new TAG that is the wanted failure. A hunk may still
+# land at another line number when lines were added above it.
 for p in "$B"/patches/*.patch; do
   echo "applying ${p##*/}"
   (cd "$B/src/netbird-$TAG" && patch -p1 -F0 < "$p")
