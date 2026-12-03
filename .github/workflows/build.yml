@@ -87,7 +87,9 @@ jobs:
               n=$1 f=$2; shift 2
               if "$@" > "$W/step.out" 2>&1; then cat "$W/step.out"; return; fi
               cat "$W/step.out"
-              m=$(tr -d '\r' < "$W/step.out" | grep -E -e "$f" | tail -n 40 |
+              # Nothing after the live test's last own line: what follows it is the server's log.
+              m=$(tr -d '\r' < "$W/step.out" | awk '{print} /^the server did not come up:$/{exit}' |
+                grep -E -e "$f" | tail -n 40 |
                 sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
               printf '%s\n' "::error title=$n::$m"
               exit 1
@@ -104,5 +106,5 @@ jobs:
             "$W/netbird-server" --help
             # The patched behaviour, on a running server.
             # The test's own result lines and the shell's own errors, nothing the server wrote.
-            step live-test '^(ok  |FAIL  |== |all checks passed|the server did not come up)|live\.sh\[[0-9]+\]: ' \
+            step live-test '^(ok  |FAIL  |== |all checks passed|the server did not come up:$|[^ ]*live\.sh\[[0-9]+\]: )' \
               sh "$R/test/live.sh" "$W/netbird-server"
