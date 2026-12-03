@@ -60,9 +60,10 @@ jobs:
         with:
           release: ${{ steps.v.outputs.obsd }}
           copyback: false
-          prepare: pkg_add go
+          prepare: pkg_add go curl
           run: |
             set -eu
+            R=$PWD # this checkout: patches/ and test/
             uname -a
             go version
             . "$PWD/versions.sh"
@@ -75,10 +76,14 @@ jobs:
             [ "$(sha256 -q src.tar.gz)" = "$SRC_SHA256" ]
             tar xzf src.tar.gz
             cd "netbird-$TAG"
+            for p in "$R"/patches/*.patch; do patch -p1 -F0 < "$p"; done
             export GOTOOLCHAIN=local
+            CGO_ENABLED=0 go test ./util/adminallow/
             CGO_ENABLED=1 go build -trimpath \
               -ldflags "-X github.com/netbirdio/netbird/version.version=$TAG" \
               -o "$W/netbird-server" ./combined
             sha256 "$W/netbird-server"
             ldd "$W/netbird-server"
             "$W/netbird-server" --help
+            # The patched behaviour, on a running server.
+            sh "$R/test/live.sh" "$W/netbird-server"

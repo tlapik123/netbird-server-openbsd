@@ -15,6 +15,7 @@ in {
     pkgs.curl
     pkgs.gnutar
     pkgs.gzip
+    pkgs.gnupatch
     pkgs.coreutils
   ];
 

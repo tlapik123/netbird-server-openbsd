@@ -1,0 +1,469 @@
+diff --git a/combined/cmd/root.go b/combined/cmd/root.go
+index c3df23c..5ad0335 100644
+--- a/combined/cmd/root.go
++++ b/combined/cmd/root.go
+@@ -43,6 +43,7 @@ import (
+ 	signalServer "github.com/netbirdio/netbird/signal/server"
+ 	"github.com/netbirdio/netbird/stun"
+ 	"github.com/netbirdio/netbird/util"
++	"github.com/netbirdio/netbird/util/adminallow"
+ 	"github.com/netbirdio/netbird/util/wsproxy"
+ 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
+ )
+@@ -89,11 +90,25 @@ func waitForExitSignal() {
+ 	<-osSigs
+ }
+ 
++// adminAllow is the parsed NB_ADMIN_ALLOW (see util/adminallow); nil when the
++// variable is not set. Set once in execute, before any listener exists.
++var adminAllow *adminallow.List
++
+ func execute(cmd *cobra.Command, _ []string) error {
+ 	if err := initializeConfig(); err != nil {
+ 		return err
+ 	}
+ 
++	var err error
++	if adminAllow, err = adminallow.FromEnv(); err != nil {
++		return err
++	}
++	if adminAllow != nil {
++		log.Warnf("%s is set: only peer traffic (management and signal gRPC, /relay) is served to everyone; the login provider, the API and everything else only to: %s", adminallow.EnvVar, adminAllow)
++	} else {
++		log.Warnf("%s is not set: every path on the main listener is served to everyone", adminallow.EnvVar)
++	}
++
+ 	// Management is required as the base server when signal or relay are enabled
+ 	if (config.Signal.Enabled || config.Relay.Enabled) && !config.Management.Enabled {
+ 		return fmt.Errorf("management must be enabled when signal or relay are enabled (provides the base HTTP server)")
+@@ -609,6 +624,9 @@ func createManagementServer(cfg *CombinedConfig, mgmtConfig *nbconfig.Config, tl
+ 			TLSConfig:               tlsConfig,
+ 			DisableMetrics:          mgmt.DisableAnonymousMetrics,
+ 			DisableGeoliteUpdate:    mgmt.DisableGeoliteUpdate,
++			// The legacy listener on 33073 is plain gRPC with every service on it and never
++			// passes through createCombinedHandler, so it is off when admin surfaces are restricted.
++			DisableLegacyManagementPort: adminAllow != nil,
+ 			// Always enable user deletion from IDP in combined server (embedded IdP is always enabled)
+ 			UserDeleteFromIDPEnabled: true,
+ 		},
+@@ -627,10 +645,16 @@ func createCombinedHandler(grpcServer *grpc.Server, httpHandler, idpHandler http
+ 	}
+ 
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		// One test decides both what the request is and whether it is permitted.
++		isGRPC := adminallow.IsGRPC(r)
++		if !adminAllow.Permits(r, isGRPC) {
++			http.Error(w, "forbidden", http.StatusForbidden)
++			return
++		}
++
+ 		switch {
+ 		// Native gRPC traffic (HTTP/2 with gRPC content-type)
+-		case r.ProtoMajor == 2 && (strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") ||
+-			strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc+proto")):
++		case isGRPC:
+ 			grpcServer.ServeHTTP(w, r)
+ 
+ 		// WebSocket proxy for Management gRPC
+@@ -677,7 +701,9 @@ func handleRelayWebSocket(w http.ResponseWriter, r *http.Request, acceptFn func(
+ 	}
+ 
+ 	connRemoteAddr := r.RemoteAddr
+-	if r.Header.Get("X-Real-Ip") != "" && r.Header.Get("X-Real-Port") != "" {
++	// With admin surfaces restricted there is no proxy in front, so these headers come from
++	// the client itself and are not believed (they would also be resolved as host names).
++	if adminAllow == nil && r.Header.Get("X-Real-Ip") != "" && r.Header.Get("X-Real-Port") != "" {
+ 		connRemoteAddr = net.JoinHostPort(r.Header.Get("X-Real-Ip"), r.Header.Get("X-Real-Port"))
+ 	}
+ 
+diff --git a/management/internals/server/server.go b/management/internals/server/server.go
+index 1330aaa..54c0c7d 100644
+--- a/management/internals/server/server.go
++++ b/management/internals/server/server.go
+@@ -26,6 +26,7 @@ import (
+ 	"github.com/netbirdio/netbird/management/server/store"
+ 	"github.com/netbirdio/netbird/shared/lifecycle"
+ 	"github.com/netbirdio/netbird/shared/profiling"
++	"github.com/netbirdio/netbird/util/adminallow"
+ 	"github.com/netbirdio/netbird/util/wsproxy"
+ 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
+ 	"github.com/netbirdio/netbird/version"
+@@ -525,7 +526,14 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
+ 		defer s.wg.Done()
+ 		var err error
+ 		if tlsEnabled {
+-			err = http.Serve(listener, handler)
++			srv := &http.Server{Handler: handler}
++			if adminallow.Active() {
++				// The listener faces the internet without a proxy: a connection that never
++				// finishes its TLS handshake or its request headers must not be held for ever.
++				srv.ReadHeaderTimeout = 15 * time.Second
++				srv.IdleTimeout = 3 * time.Minute
++			}
++			err = srv.Serve(listener)
+ 		} else {
+ 			// the following magic is needed to support HTTP2 without TLS
+ 			// and still share a single port between gRPC and HTTP APIs
+diff --git a/util/adminallow/adminallow.go b/util/adminallow/adminallow.go
+new file mode 100644
+index 0000000..4828dc9
+--- /dev/null
++++ b/util/adminallow/adminallow.go
+@@ -0,0 +1,169 @@
++// Package adminallow restricts the combined server's admin surfaces to a list
++// of source addresses.
++//
++// It is not part of upstream NetBird: it is added by the build recipe at
++// https://github.com/tlapik123/netbird-server-openbsd. Without the environment
++// variable NB_ADMIN_ALLOW it does nothing.
++//
++// With NB_ADMIN_ALLOW set, the combined server's main listener serves only
++// what a peer needs to everyone: the gRPC services
++// management.ManagementService and signalexchange.SignalExchange, and the
++// relay's WebSocket at /relay. Everything else on that listener (the embedded
++// login provider under /oauth2, the HTTP API, the WebSocket proxy under
++// /ws-proxy, every other gRPC service) is answered with 403 unless the TCP
++// source address is in the list.
++package adminallow
++
++import (
++	"fmt"
++	"net/http"
++	"net/netip"
++	"os"
++	"strings"
++)
++
++// EnvVar names the environment variable holding the list: IP addresses or
++// CIDR prefixes, separated by commas or white space.
++const EnvVar = "NB_ADMIN_ALLOW"
++
++// RelayPath is the one non-gRPC path every peer needs.
++const RelayPath = "/relay"
++
++// peerServices are the gRPC services every peer needs, as path prefixes.
++var peerServices = []string{
++	"/management.ManagementService/",
++	"/signalexchange.SignalExchange/",
++}
++
++// List is a parsed NB_ADMIN_ALLOW. A nil *List means the variable is not set:
++// nothing is restricted.
++type List struct {
++	prefixes []netip.Prefix
++}
++
++// Active reports whether the variable is set at all, valid or not.
++func Active() bool {
++	_, ok := os.LookupEnv(EnvVar)
++	return ok
++}
++
++// FromEnv reads the variable. It returns nil and no error when the variable
++// is not set, and an error when it is set but empty or not parsable: a broken
++// value must stop the server, not leave it open.
++func FromEnv() (*List, error) {
++	v, ok := os.LookupEnv(EnvVar)
++	if !ok {
++		return nil, nil
++	}
++	l, err := Parse(v)
++	if err != nil {
++		return nil, fmt.Errorf("%s: %w", EnvVar, err)
++	}
++	return l, nil
++}
++
++// Parse parses a list of IP addresses and CIDR prefixes separated by commas
++// or white space. An empty list is an error.
++func Parse(s string) (*List, error) {
++	fields := strings.FieldsFunc(s, func(r rune) bool {
++		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
++	})
++	if len(fields) == 0 {
++		return nil, fmt.Errorf("set but empty; unset it to restrict nothing")
++	}
++	l := &List{}
++	for _, f := range fields {
++		var p netip.Prefix
++		if strings.Contains(f, "/") {
++			var err error
++			if p, err = netip.ParsePrefix(f); err != nil {
++				return nil, fmt.Errorf("%q is not a CIDR prefix: %w", f, err)
++			}
++		} else {
++			a, err := netip.ParseAddr(f)
++			if err != nil {
++				return nil, fmt.Errorf("%q is not an IP address: %w", f, err)
++			}
++			if a.Zone() != "" {
++				return nil, fmt.Errorf("%q: an address with a zone is not supported", f)
++			}
++			a = a.Unmap()
++			p = netip.PrefixFrom(a, a.BitLen())
++		}
++		if p.Addr().Is4In6() {
++			return nil, fmt.Errorf("%q: write an IPv4-mapped prefix as IPv4", f)
++		}
++		if p.Bits() == 0 {
++			return nil, fmt.Errorf("%q lists every address; unset the variable to restrict nothing", f)
++		}
++		l.prefixes = append(l.prefixes, p.Masked())
++	}
++	return l, nil
++}
++
++// String lists the prefixes, for the start-up log line.
++func (l *List) String() string {
++	if l == nil {
++		return "not set"
++	}
++	s := make([]string, len(l.prefixes))
++	for i, p := range l.prefixes {
++		s[i] = p.String()
++	}
++	return strings.Join(s, ", ")
++}
++
++// Contains reports whether remoteAddr, in the "ip:port" form of
++// http.Request.RemoteAddr, is in the list. An address that does not parse, or
++// one with a zone, is not.
++func (l *List) Contains(remoteAddr string) bool {
++	ap, err := netip.ParseAddrPort(remoteAddr)
++	if err != nil {
++		return false
++	}
++	a := ap.Addr()
++	if a.Zone() != "" {
++		return false
++	}
++	a = a.Unmap()
++	for _, p := range l.prefixes {
++		if p.Contains(a) {
++			return true
++		}
++	}
++	return false
++}
++
++// IsGRPC is the combined server's own test for native gRPC traffic. The
++// handler routes by it and Permits decides by it, so that the two can never
++// disagree about what a request is.
++func IsGRPC(r *http.Request) bool {
++	return r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc")
++}
++
++// PeerService reports whether a gRPC request path belongs to a service every
++// peer needs.
++func PeerService(path string) bool {
++	for _, p := range peerServices {
++		if strings.HasPrefix(path, p) {
++			return true
++		}
++	}
++	return false
++}
++
++// Permits reports whether the request may be served. grpc must be IsGRPC(r).
++// A nil list permits everything.
++func (l *List) Permits(r *http.Request, grpc bool) bool {
++	if l == nil {
++		return true
++	}
++	if grpc {
++		if PeerService(r.URL.Path) {
++			return true
++		}
++	} else if r.URL.Path == RelayPath {
++		return true
++	}
++	return l.Contains(r.RemoteAddr)
++}
+diff --git a/util/adminallow/adminallow_test.go b/util/adminallow/adminallow_test.go
+new file mode 100644
+index 0000000..cce8c24
+--- /dev/null
++++ b/util/adminallow/adminallow_test.go
+@@ -0,0 +1,182 @@
++package adminallow
++
++import (
++	"net/http"
++	"net/url"
++	"testing"
++)
++
++func TestAdminAllowParse(t *testing.T) {
++	good := map[string]string{
++		"203.0.113.5":                   "203.0.113.5/32",
++		"203.0.113.5,127.0.0.1":         "203.0.113.5/32, 127.0.0.1/32",
++		" 203.0.113.5 \t127.0.0.1\n":    "203.0.113.5/32, 127.0.0.1/32",
++		"203.0.113.5, 198.51.100.77/24": "203.0.113.5/32, 198.51.100.0/24",
++		"2001:db8::1 2001:db8:1::/48":   "2001:db8::1/128, 2001:db8:1::/48",
++		"::ffff:203.0.113.5":            "203.0.113.5/32",
++		"0.0.0.0/1":                     "0.0.0.0/1",
++	}
++	for in, want := range good {
++		l, err := Parse(in)
++		if err != nil {
++			t.Errorf("Parse(%q): %v", in, err)
++			continue
++		}
++		if got := l.String(); got != want {
++			t.Errorf("Parse(%q) = %q, want %q", in, got, want)
++		}
++	}
++	bad := []string{
++		"", " ", ",", " , ,\t",
++		"home", "203.0.113", "203.0.113.5/33", "203.0.113.5/", "203.0.113.5:443",
++		"fe80::1%em0", "::ffff:203.0.113.0/120", "203.0.113.5;127.0.0.1",
++		"203.0.113.5,nonsense",
++		"0.0.0.0/0", "::/0", "203.0.113.5 0.0.0.0/0",
++	}
++	for _, in := range bad {
++		if l, err := Parse(in); err == nil {
++			t.Errorf("Parse(%q) = %q, want an error", in, l)
++		}
++	}
++}
++
++func TestAdminAllowFromEnv(t *testing.T) {
++	// Not set: no list, no error, and a nil list restricts nothing.
++	// (t.Setenv cannot unset; the test binary is started without the variable.)
++	if Active() {
++		t.Skipf("%s is set in the test environment", EnvVar)
++	}
++	l, err := FromEnv()
++	if l != nil || err != nil {
++		t.Fatalf("unset: got %v, %v", l, err)
++	}
++	if !l.Permits(req(1, "", "/api/users", "198.51.100.9:1"), false) {
++		t.Fatal("a nil list must permit everything")
++	}
++	if l.String() != "not set" {
++		t.Fatalf("nil list prints %q", l.String())
++	}
++
++	t.Setenv(EnvVar, "")
++	if !Active() {
++		t.Fatal("set but empty must count as active")
++	}
++	if l, err := FromEnv(); err == nil {
++		t.Fatalf("set but empty: got %v, want an error", l)
++	}
++	t.Setenv(EnvVar, "203.0.113.5,nonsense")
++	if l, err := FromEnv(); err == nil {
++		t.Fatalf("invalid: got %v, want an error", l)
++	}
++	t.Setenv(EnvVar, "203.0.113.5")
++	if l, err := FromEnv(); err != nil || l == nil {
++		t.Fatalf("valid: got %v, %v", l, err)
++	}
++}
++
++func TestAdminAllowContains(t *testing.T) {
++	l, err := Parse("203.0.113.5, 198.51.100.0/24, 2001:db8::/32")
++	if err != nil {
++		t.Fatal(err)
++	}
++	in := []string{
++		"203.0.113.5:40000", "198.51.100.1:1", "198.51.100.255:65535",
++		"[::ffff:203.0.113.5]:40000", "[2001:db8::7]:443",
++	}
++	out := []string{
++		"203.0.113.6:40000", "198.51.101.1:1", "127.0.0.1:5", "[::1]:5",
++		"[2001:db9::7]:443", "[fe80::1%em0]:443",
++		"", "203.0.113.5", "@", "/var/run/sock", "203.0.113.5:", "localhost:80",
++		"[2001:db8::7%em0]:443",
++	}
++	for _, a := range in {
++		if !l.Contains(a) {
++			t.Errorf("Contains(%q) = false, want true", a)
++		}
++	}
++	for _, a := range out {
++		if l.Contains(a) {
++			t.Errorf("Contains(%q) = true, want false", a)
++		}
++	}
++}
++
++func req(major int, contentType, path, remote string) *http.Request {
++	r := &http.Request{
++		ProtoMajor: major,
++		Header:     http.Header{},
++		URL:        &url.URL{Path: path},
++		RemoteAddr: remote,
++	}
++	if contentType != "" {
++		r.Header.Set("Content-Type", contentType)
++	}
++	return r
++}
++
++func TestAdminAllowPermits(t *testing.T) {
++	l, err := Parse("203.0.113.5")
++	if err != nil {
++		t.Fatal(err)
++	}
++	const admin, stranger = "203.0.113.5:40000", "198.51.100.9:40000"
++	const g = "application/grpc"
++	cases := []struct {
++		name        string
++		major       int
++		contentType string
++		path        string
++		public      bool // served to an address that is not in the list
++	}{
++		{"management gRPC", 2, g, "/management.ManagementService/Sync", true},
++		{"management gRPC, +proto", 2, "application/grpc+proto", "/management.ManagementService/Login", true},
++		{"signal gRPC", 2, g, "/signalexchange.SignalExchange/ConnectStream", true},
++		{"relay WebSocket", 1, "", "/relay", true},
++		{"relay over HTTP/2", 2, "", "/relay", true},
++
++		{"proxy service gRPC", 2, g, "/management.ProxyService/GetMappingUpdate", false},
++		{"unknown gRPC service", 2, g, "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", false},
++		{"gRPC to the service name without a method", 2, g, "/management.ManagementService", false},
++		{"gRPC to a look-alike service", 2, g, "/management.ManagementServiceX/Sync", false},
++		{"gRPC with a leading double slash", 2, g, "//management.ManagementService/Sync", false},
++		{"gRPC to /relay", 2, g, "/relay", false},
++		{"gRPC to the login provider", 2, g, "/oauth2/token", false},
++		{"gRPC to the API", 2, g, "/api/users", false},
++		{"gRPC to the root", 2, g, "/", false},
++
++		{"peer path over HTTP/1.1 with the gRPC type", 1, g, "/management.ManagementService/Sync", false},
++		{"peer path over HTTP/2 without the gRPC type", 2, "application/json", "/management.ManagementService/Sync", false},
++		{"peer path with the type in capitals", 2, "Application/GRPC", "/management.ManagementService/Sync", false},
++		{"peer path as grpc-web over HTTP/1.1", 1, "application/grpc-web", "/signalexchange.SignalExchange/Send", false},
++
++		{"login provider", 1, "", "/oauth2/.well-known/openid-configuration", false},
++		{"login provider, token", 2, "application/x-www-form-urlencoded", "/oauth2/token", false},
++		{"login provider, double slash", 1, "", "//oauth2/auth", false},
++		{"API", 1, "", "/api/instance", false},
++		{"API, setup", 2, "application/json", "/api/setup", false},
++		{"WebSocket proxy, management", 1, "", "/ws-proxy/management", false},
++		{"WebSocket proxy, signal", 1, "", "/ws-proxy/signal", false},
++		{"relay with a trailing slash", 1, "", "/relay/", false},
++		{"relay in capitals", 1, "", "/Relay", false},
++		{"relay below a prefix", 1, "", "/x/relay", false},
++		{"relay with a double slash", 1, "", "//relay", false},
++		{"root", 1, "", "/", false},
++		{"empty path (CONNECT)", 1, "", "", false},
++		{"asterisk (OPTIONS *)", 1, "", "*", false},
++		{"unknown", 2, "", "/metrics", false},
++	}
++	for _, c := range cases {
++		r := req(c.major, c.contentType, c.path, stranger)
++		if got := l.Permits(r, IsGRPC(r)); got != c.public {
++			t.Errorf("%s: stranger permitted = %v, want %v", c.name, got, c.public)
++		}
++		r = req(c.major, c.contentType, c.path, admin)
++		if !l.Permits(r, IsGRPC(r)) {
++			t.Errorf("%s: the listed address must always be permitted", c.name)
++		}
++		r = req(c.major, c.contentType, c.path, "not an address")
++		if got := l.Permits(r, IsGRPC(r)); got != c.public {
++			t.Errorf("%s: unparsable remote permitted = %v, want %v", c.name, got, c.public)
++		}
++	}
++}
